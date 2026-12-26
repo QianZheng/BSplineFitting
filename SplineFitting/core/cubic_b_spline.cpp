@@ -1,4 +1,5 @@
 #include "cubic_b_spline.h"
+#include <cmath>
 #include <fstream>
 
 #include <ANN/ANN.h>
@@ -6,18 +7,74 @@
 
 
 
+static inline void get_segment_controls(
+	const vector<Vector2d>& controls,
+	int ki,
+	const Vector2d*& p0,
+	const Vector2d*& p1,
+	const Vector2d*& p2,
+	const Vector2d*& p3)
+{
+	const size_t n = controls.size();
+	const size_t base = static_cast<size_t>(ki) % n;
+	if (n >= 4)
+	{
+		const size_t i1 = (base + 1 < n) ? (base + 1) : 0;
+		const size_t i2 = (i1 + 1 < n) ? (i1 + 1) : 0;
+		const size_t i3 = (i2 + 1 < n) ? (i2 + 1) : 0;
+		p0 = &controls[base];
+		p1 = &controls[i1];
+		p2 = &controls[i2];
+		p3 = &controls[i3];
+	}
+	else
+	{
+		p0 = &controls[base];
+		p1 = &controls[(base + 1) % n];
+		p2 = &controls[(base + 2) % n];
+		p3 = &controls[(base + 3) % n];
+	}
+}
+
 void CubicBSplineCurve::setNewControl( const vector<Vector2d>& controlPs)
 {
 	clear();
 	controls_ = controlPs;
 
-	for( unsigned int i = 0; i<nb_control(); i++)
+	const size_t n = nb_control();
+	if (n == 0)
 	{
-		for( double fj = 0; fj <=1.0f; fj+= interal_)
+		return;
+	}
+	if (interal_ > 0.0)
+	{
+		positions_.reserve(n * (static_cast<size_t>(1.0f / interal_) + 2));
+	}
+
+	for (size_t i = 0; i < n; ++i)
+	{
+		const Vector2d* p0 = nullptr;
+		const Vector2d* p1 = nullptr;
+		const Vector2d* p2 = nullptr;
+		const Vector2d* p3 = nullptr;
+		get_segment_controls(controls_, static_cast<int>(i), p0, p1, p2, p3);
+
+		const double a3x = (-p0->x() + 3.0 * p1->x() - 3.0 * p2->x() + p3->x()) / 6.0;
+		const double a2x = 0.5 * (p0->x() - 2.0 * p1->x() + p2->x());
+		const double a1x = 0.5 * (p2->x() - p0->x());
+		const double a0x = (p0->x() + 4.0 * p1->x() + p2->x()) / 6.0;
+
+		const double a3y = (-p0->y() + 3.0 * p1->y() - 3.0 * p2->y() + p3->y()) / 6.0;
+		const double a2y = 0.5 * (p0->y() - 2.0 * p1->y() + p2->y());
+		const double a1y = 0.5 * (p2->y() - p0->y());
+		const double a0y = (p0->y() + 4.0 * p1->y() + p2->y()) / 6.0;
+
+		for (double fj = 0; fj <= 1.0f; fj += interal_)
 		{
-			Parameter temp(i,fj); 
-			Vector2d p = getPos( temp ) ;
-			positions_.push_back(p);
+			const double t2 = fj * fj;
+			positions_.emplace_back(
+				(a0x + fj * a1x) + t2 * (a2x + fj * a3x),
+				(a0y + fj * a1y) + t2 * (a2y + fj * a3y));
 		}
 	}
 }
@@ -32,99 +89,92 @@ void CubicBSplineCurve::setNewControl( const vector<Vector2d>& controlPs)
 //************************************
 Vector2d CubicBSplineCurve::getPos( const Parameter& para) const
 {
-	MatrixXd cm(4,4);
-	cm << -1, 3, -3, 1,
-		3, -6, 3, 0,
-		-3, 0, 3, 0,
-		1, 4, 1, 0;
+	const Vector2d* p0 = nullptr;
+	const Vector2d* p1 = nullptr;
+	const Vector2d* p2 = nullptr;
+	const Vector2d* p3 = nullptr;
+	get_segment_controls(controls_, para.first, p0, p1, p2, p3);
 
-	double tf = para.second;
-	int ki = para.first; 
+	const double t = para.second;
+	const double t2 = t * t;
+	const double b0 = (1.0 - 3.0 * t) + t2 * (3.0 - t);
+	const double b1 = 4.0 + t2 * (-6.0 + 3.0 * t);
+	const double b2 = (1.0 + 3.0 * t) + t2 * (3.0 - 3.0 * t);
+	const double b3 = t2 * t;
 
-	MatrixXd  tm(1,4);
-	tm << tf*tf*tf, tf*tf, tf, 1;
-
-
-	size_t n = nb_control();
-	MatrixXd pm(4,2);
-	for( int i = 0; i < 4; i++)
-	{
-		pm(i,0) = controls_[(ki+i)%n].x()/6.0;
-		pm(i,1) = controls_[(ki+i)%n].y()/6.0;
-	}
-	MatrixXd rm = tm*cm*pm;
-
-	return Vector2d( rm(0,0), rm(0,1));
+	return Vector2d(
+		(b0 * p0->x() + b1 * p1->x() + b2 * p2->x() + b3 * p3->x()) / 6.0,
+		(b0 * p0->y() + b1 * p1->y() + b2 * p2->y() + b3 * p3->y()) / 6.0);
 }
 
 Vector2d CubicBSplineCurve::getFirstDiff(const Parameter& para) const
 {
-	MatrixXd cm(4,4);
-	cm << -1, 3, -3, 1,
-		3, -6, 3, 0,
-		-3, 0, 3, 0,
-		1, 4, 1, 0;
+	const Vector2d* p0 = nullptr;
+	const Vector2d* p1 = nullptr;
+	const Vector2d* p2 = nullptr;
+	const Vector2d* p3 = nullptr;
+	get_segment_controls(controls_, para.first, p0, p1, p2, p3);
 
-	double tf = para.second;
-	int ki = para.first; 
+	const double t = para.second;
+	const double t2 = t * t;
+	const double d0 = -0.5 * t2 + t - 0.5;
+	const double d1 = 1.5 * t2 - 2.0 * t;
+	const double d2 = -1.5 * t2 + t + 0.5;
+	const double d3 = 0.5 * t2;
 
-	MatrixXd  tm(1,4);
-	tm << 3*tf*tf,2*tf, 1, 0;
-
-	size_t n = nb_control();
-	MatrixXd pm(4,2);
-	for( int i = 0; i < 4; i++)
-	{
-		pm(i,0) =  controls_[(ki+i)%n].x()/ 6.0f;
-		pm(i,1) =  controls_[(ki+i)%n].y() / 6.0f;
-	}
-
-
-	MatrixXd rm = tm*cm*pm;
-
-	return Vector2d( rm(0,0), rm(0,1));
-
+	return Vector2d(
+		d0 * p0->x() + d1 * p1->x() + d2 * p2->x() + d3 * p3->x(),
+		d0 * p0->y() + d1 * p1->y() + d2 * p2->y() + d3 * p3->y());
 }
 
 
 Vector2d CubicBSplineCurve::getSecondDiff( const Parameter& para ) const
 {
-	MatrixXd cm(4,4);
-	cm << -1, 3, -3, 1,
-		3, -6, 3, 0,
-		-3, 0, 3, 0,
-		1, 4, 1, 0;
+	const Vector2d* p0 = nullptr;
+	const Vector2d* p1 = nullptr;
+	const Vector2d* p2 = nullptr;
+	const Vector2d* p3 = nullptr;
+	get_segment_controls(controls_, para.first, p0, p1, p2, p3);
 
+	const double t = para.second;
+	const double s0 = 1.0 - t;
+	const double s1 = 3.0 * t - 2.0;
+	const double s2 = 1.0 - 3.0 * t;
+	const double s3 = t;
 
-	double tf = para.second;
-	int ki = para.first; 
-	MatrixXd  tm(1,4);
-	tm << 6*tf,2, 0, 0;
-
-	int n = nb_control();
-	MatrixXd pm(4,2);
-	for( int i = 0; i < 4; i++)
-	{
-		pm(i,0) = controls_[(ki+i)%n].x()/6.0;
-		pm(i,1) =  controls_[(ki+i)%n].y()/6.0;
-	}
-	MatrixXd rm = tm*cm*pm;
-
-	return Vector2d( rm(0,0), rm(0,1));
-
+	return Vector2d(
+		s0 * p0->x() + s1 * p1->x() + s2 * p2->x() + s3 * p3->x(),
+		s0 * p0->y() + s1 * p1->y() + s2 * p2->y() + s3 * p3->y());
 }
 
 
 // Refer: http://en.wikipedia.org/wiki/Curvature
 double  CubicBSplineCurve::getCurvature(const Parameter& para)  const
 {
-	Vector2d fp = getFirstDiff( para );
-	Vector2d sp = getSecondDiff( para );
+	const Vector2d* p0 = nullptr;
+	const Vector2d* p1 = nullptr;
+	const Vector2d* p2 = nullptr;
+	const Vector2d* p3 = nullptr;
+	get_segment_controls(controls_, para.first, p0, p1, p2, p3);
 
-	double kappa = abs( fp.x()*sp.y() - sp.x()*fp.y() );
-	kappa = kappa / sqrt( pow( ( fp.x()*fp.x()+fp.y()*fp.y()), 3) );
+	const double t = para.second;
+	const double t2 = t * t;
+	const double d0 = -0.5 * t2 + t - 0.5;
+	const double d1 = 1.5 * t2 - 2.0 * t;
+	const double d2 = -1.5 * t2 + t + 0.5;
+	const double d3 = 0.5 * t2;
+	const double fpx = d0 * p0->x() + d1 * p1->x() + d2 * p2->x() + d3 * p3->x();
+	const double fpy = d0 * p0->y() + d1 * p1->y() + d2 * p2->y() + d3 * p3->y();
 
-	return kappa;
+	const double s0 = 1.0 - t;
+	const double s1 = 3.0 * t - 2.0;
+	const double s2 = 1.0 - 3.0 * t;
+	const double s3 = t;
+	const double spx = s0 * p0->x() + s1 * p1->x() + s2 * p2->x() + s3 * p3->x();
+	const double spy = s0 * p0->y() + s1 * p1->y() + s2 * p2->y() + s3 * p3->y();
+
+	const double n2 = fpx * fpx + fpy * fpy;
+	return std::fabs(fpx * spy - spx * fpy) / (n2 * std::sqrt(n2));
 }
 
 
@@ -146,21 +196,41 @@ Vector2d CubicBSplineCurve::getNormal( const Parameter &para ) const
 
 Vector2d CubicBSplineCurve::getCurvCenter( const Parameter &para) const
 {
-	Vector2d p = getPos(para);
+	const Vector2d* p0 = nullptr;
+	const Vector2d* p1 = nullptr;
+	const Vector2d* p2 = nullptr;
+	const Vector2d* p3 = nullptr;
+	get_segment_controls(controls_, para.first, p0, p1, p2, p3);
 
-	Vector2d fd = getFirstDiff( para );
-	Vector2d sd = getSecondDiff( para );
+	const double t = para.second;
+	const double t2 = t * t;
+	const double b0 = (1.0 - 3.0 * t) + t2 * (3.0 - t);
+	const double b1 = 4.0 + t2 * (-6.0 + 3.0 * t);
+	const double b2 = (1.0 + 3.0 * t) + t2 * (3.0 - 3.0 * t);
+	const double b3 = t2 * t;
+	const double px = (b0 * p0->x() + b1 * p1->x() + b2 * p2->x() + b3 * p3->x()) / 6.0;
+	const double py = (b0 * p0->y() + b1 * p1->y() + b2 * p2->y() + b3 * p3->y()) / 6.0;
 
-	double p1 = ( fd.x()*fd.x() + fd.y()*fd.y() ) * fd.y();
-	double p2 =  sd.y()*fd.x()-sd.x()*fd.y() ;
-	double alpha = p.x() - p1/p2;
+	const double d0 = -0.5 * t2 + t - 0.5;
+	const double d1 = 1.5 * t2 - 2.0 * t;
+	const double d2 = -1.5 * t2 + t + 0.5;
+	const double d3 = 0.5 * t2;
+	const double fdx = d0 * p0->x() + d1 * p1->x() + d2 * p2->x() + d3 * p3->x();
+	const double fdy = d0 * p0->y() + d1 * p1->y() + d2 * p2->y() + d3 * p3->y();
 
-	double p3 = ( fd.x()*fd.x() + fd.y()*fd.y() ) * fd.x();
-	double beta = p.y() + p3/p2;
+	const double s0 = 1.0 - t;
+	const double s1 = 3.0 * t - 2.0;
+	const double s2 = 1.0 - 3.0 * t;
+	const double s3 = t;
+	const double sdx = s0 * p0->x() + s1 * p1->x() + s2 * p2->x() + s3 * p3->x();
+	const double sdy = s0 * p0->y() + s1 * p1->y() + s2 * p2->y() + s3 * p3->y();
 
+	const double n2 = fdx * fdx + fdy * fdy;
+	const double p2_denom = sdy * fdx - sdx * fdy;
+	const double alpha = px - (n2 * fdy) / p2_denom;
+	const double beta = py + (n2 * fdx) / p2_denom;
 
-	return Vector2d(alpha ,beta);
-
+	return Vector2d(alpha, beta);
 }
 
 
@@ -225,25 +295,33 @@ CubicBSplineCurve::Parameter CubicBSplineCurve::getPara( int index ) const
 
 VectorXd CubicBSplineCurve::getCoffe( const Parameter& para) const
 {
-	int ki = para.first;
-	double tf = para.second;
+	const size_t n = nb_control();
+	const size_t ki = static_cast<size_t>(para.first) % n;
+	const double t = para.second;
+	const double t2 = t * t;
 
-	Matrix4d cm(4,4);
-	cm << -1, 3, -3, 1,
-		3, -6, 3, 0,
-		-3, 0, 3, 0,
-		1, 4, 1, 0;
+	const double b0 = ((1.0 - 3.0 * t) + t2 * (3.0 - t)) / 6.0;
+	const double b1 = (4.0 + t2 * (-6.0 + 3.0 * t)) / 6.0;
+	const double b2 = ((1.0 + 3.0 * t) + t2 * (3.0 - 3.0 * t)) / 6.0;
+	const double b3 = (t2 * t) / 6.0;
 
-	MatrixXd  tv(1,4);
-	tv << tf*tf*tf, tf*tf, tf, 1;
-
-	MatrixXd rv = tv*cm; 
-
-	VectorXd newv(nb_control());
-	newv.setZero();
-	for( int i = 0; i < 4; i++)
+	VectorXd newv = VectorXd::Zero(n);
+	if (n >= 4)
 	{
-		newv[ (ki+i)%nb_control() ] = rv(0,i)/6.0f;
+		const size_t i1 = (ki + 1 < n) ? (ki + 1) : 0;
+		const size_t i2 = (i1 + 1 < n) ? (i1 + 1) : 0;
+		const size_t i3 = (i2 + 1 < n) ? (i2 + 1) : 0;
+		newv[ki] = b0;
+		newv[i1] = b1;
+		newv[i2] = b2;
+		newv[i3] = b3;
+	}
+	else
+	{
+		newv[ki] = b0;
+		newv[(ki + 1) % n] = b1;
+		newv[(ki + 2) % n] = b2;
+		newv[(ki + 3) % n] = b3;
 	}
 	return newv;
 }
@@ -315,7 +393,7 @@ MatrixXd CubicBSplineCurve::getSIntegralSq()
 	tm << 6, 0, 0, 2;
 
 
-	MatrixXd cm(2,4);
+	Eigen::Matrix<double, 2, 4> cm;
 	cm << -1, 3, -3, 1,
 		3, -6, 3, 0;
 	cm = cm/6.0;
@@ -352,7 +430,7 @@ MatrixXd CubicBSplineCurve::getFIntegralSq()
 		1/4.0, 1/3.0, 1/2.0,
 		1/3.0, 1/2.0, 1/1.0;
 
-	MatrixXd cm(3,4);
+	Eigen::Matrix<double, 3, 4> cm;
 	cm << -1, 3, -3, 1,
 		3, -6, 3, 0,
 		-3, 0, 3, 0;
